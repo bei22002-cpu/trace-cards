@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 John Beimfohr. All rights reserved. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trace Cards — living study guide</title>
+  <style>
+    :root { --bg:#10161c; --panel:#18222c; --ink:#eef3f7; --muted:#9aabba; --line:#2b3b4a; --gold:#e0b15a; --ok:#6fbf8a; --bad:#d97a7a; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+    header, main, .login { padding: 1rem 1.2rem; }
+    header { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; align-items:center; border-bottom:1px solid var(--line); }
+    h1 { margin:0; font-size:1.35rem; }
+    .muted { color:var(--muted); }
+    nav { display:flex; gap:0.4rem; flex-wrap:wrap; }
+    nav button, button { border:0; border-radius:8px; padding:0.5rem 0.75rem; cursor:pointer; background:#2a3b4c; color:var(--ink); }
+    nav button.active, button.primary { background:var(--gold); color:#1a1408; }
+    button.ok { background:var(--ok); color:#102016; }
+    button.bad { background:var(--bad); color:#2a1010; }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap:1rem; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:1rem; }
+    textarea, input { width:100%; background:#101820; color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:0.6rem; }
+    textarea { min-height: 180px; }
+    .queue-item { border-top:1px solid var(--line); padding:0.8rem 0; }
+    .excerpt { background:#121b24; border-left:3px solid var(--gold); padding:0.5rem 0.7rem; color:#d5e0ea; }
+    .hidden { display:none; }
+    .login { max-width: 420px; margin: 12vh auto; }
+    .lib { display:grid; gap:0.6rem; }
+    .flash { min-height: 140px; display:flex; align-items:center; justify-content:center; text-align:center; font-size:1.15rem; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <section class="login card" id="loginView">
+    <h1>Trace Cards</h1>
+    <p class="muted">A private study guide that stays in this browser. Sample lock for the local copy: name <code>mira</code>, phrase <code>notes-stay-here</code>.</p>
+    <p><input id="user" placeholder="Name" value="mira"></p>
+    <p><input id="pass" type="password" placeholder="Phrase" value="notes-stay-here"></p>
+    <button class="primary" id="loginBtn">Open the guide</button>
+    <p class="muted" id="loginErr"></p>
+  </section>
+
+  <div id="appView" class="hidden">
+    <header>
+      <div>
+        <h1>Trace Cards</h1>
+        <div class="muted">Review every draft beside the sentence it came from.</div>
+      </div>
+      <nav>
+        <button data-tab="notes" class="active">Notes</button>
+        <button data-tab="queue">Review queue</button>
+        <button data-tab="library">Library</button>
+        <button data-tab="quiz">Quiz</button>
+        <button id="logoutBtn">Lock</button>
+      </nav>
+    </header>
+    <main>
+      <section id="tab-notes" class="grid">
+        <div class="card">
+          <h2>Source notes</h2>
+          <p class="muted">Paste a lecture excerpt. The draft maker looks for definition-like sentences and writes cards from those lines only.</p>
+          <textarea id="notes">Photosynthesis stores light energy as chemical energy in glucose.
+Chlorophyll absorbs mainly blue and red light and reflects green light.
+The light-dependent reactions split water and release oxygen.
+The Calvin cycle uses ATP and NADPH to fix carbon dioxide into sugar.
+Stomata are pores that let carbon dioxide enter the leaf.</textarea>
+          <p><button class="primary" id="draftBtn">Draft cards from notes</button></p>
+          <p class="muted" id="draftMsg"></p>
+        </div>
+        <div class="card">
+          <h2>How a card is kept</h2>
+          <p>Each draft sits in the review queue beside the source sentence. Approve, edit, or discard it before it reaches the library. Approved cards stay searchable and can be used in a quiz. Progress is saved in this browser after the local lock is opened.</p>
+        </div>
+      </section>
+
+      <section id="tab-queue" class="hidden">
+        <div class="card">
+          <h2>Review queue</h2>
+          <p class="muted" id="queueEmpty">The queue is empty. Draft cards from notes first.</p>
+          <div id="queueList"></div>
+        </div>
+      </section>
+
+      <section id="tab-library" class="hidden">
+        <div class="card">
+          <h2>Library</h2>
+          <p><input id="search" placeholder="Search approved cards"></p>
+          <p class="muted" id="libEmpty">No approved cards yet.</p>
+          <div class="lib" id="libList"></div>
+        </div>
+      </section>
+
+      <section id="tab-quiz" class="hidden">
+        <div class="card">
+          <h2>Quiz</h2>
+          <p class="muted" id="quizMeta">Approve cards to start a quiz.</p>
+          <div class="flash" id="quizFace">—</div>
+          <p>
+            <button id="flipBtn">Flip</button>
+            <button class="ok" id="knewBtn">Knew it</button>
+            <button class="bad" id="missBtn">Missed it</button>
+            <button id="nextBtn">Next card</button>
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script>
+    const KEY = "trace-cards-v1";
+    const AUTH = "trace-cards-auth";
+    let db = load();
+    let quizIndex = 0;
+    let showingBack = false;
+
+    function load() {
+      try { return JSON.parse(localStorage.getItem(KEY)) || empty(); } catch (e) { return empty(); }
+    }
+    function empty() { return { notes: "", queue: [], library: [], quizScore: { knew: 0, missed: 0 } }; }
+    function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+
+    function showApp(on) {
+      document.getElementById("loginView").classList.toggle("hidden", on);
+      document.getElementById("appView").classList.toggle("hidden", !on);
+    }
+    if (sessionStorage.getItem(AUTH) === "1") showApp(true);
+
+    document.getElementById("loginBtn").onclick = () => {
+      const u = document.getElementById("user").value.trim();
+      const p = document.getElementById("pass").value;
+      if (u === "mira" && p === "notes-stay-here") {
+        sessionStorage.setItem(AUTH, "1");
+        showApp(true);
+        renderAll();
+      } else {
+        document.getElementById("loginErr").textContent = "That name and phrase do not open this local guide.";
+      }
+    };
+    document.getElementById("logoutBtn").onclick = () => { sessionStorage.removeItem(AUTH); showApp(false); };
+
+    document.querySelectorAll("nav button[data-tab]").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        ["notes","queue","library","quiz"].forEach(t => document.getElementById("tab-"+t).classList.toggle("hidden", t !== btn.dataset.tab));
+        if (btn.dataset.tab === "quiz") renderQuiz();
+      };
+    });
+
+    function sentences(text) {
+      return text.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(s => s.length > 20);
+    }
+    function draftFrom(sentence) {
+      const clean = sentence.replace(/\.$/, "");
+      const isDef = /\b(is|are|uses|absorbs|stores|split)\b/i.test(clean);
+      if (!isDef) return null;
+      const parts = clean.split(/\b(?:is|are|uses|absorbs|stores)\b/i);
+      const front = parts[0].trim();
+      return {
+        id: Date.now() + Math.random(),
+        front: front.length > 3 ? "What about: " + front + "?" : "Explain this idea",
+        back: clean,
+        source: sentence,
+        quiz: "Which statement matches the notes? " + clean
+      };
+    }
+    document.getElementById("draftBtn").onclick = () => {
+      const notes = document.getElementById("notes").value.trim();
+      db.notes = notes;
+      const drafts = sentences(notes).map(draftFrom).filter(Boolean);
+      db.queue = drafts;
+      save();
+      document.getElementById("draftMsg").textContent = drafts.length + " draft cards entered the review queue.";
+      renderQueue();
+    };
+
+    function renderQueue() {
+      const list = document.getElementById("queueList");
+      list.innerHTML = "";
+      document.getElementById("queueEmpty").style.display = db.queue.length ? "none" : "block";
+      db.queue.forEach(card => {
+        const wrap = document.createElement("div");
+        wrap.className = "queue-item";
+        wrap.innerHTML = `<div class="excerpt"></div>
+          <p><label>Front<br><input class="front"></label></p>
+          <p><label>Back<br><input class="back"></label></p>
+          <p><button class="ok">Approve</button> <button>Save edit</button> <button class="bad">Discard</button></p>`;
+        wrap.querySelector(".excerpt").textContent = "Source: " + card.source;
+        wrap.querySelector(".front").value = card.front;
+        wrap.querySelector(".back").value = card.back;
+        wrap.querySelector(".ok").onclick = () => {
+          card.front = wrap.querySelector(".front").value;
+          card.back = wrap.querySelector(".back").value;
+          db.library.push(card);
+          db.queue = db.queue.filter(c => c.id !== card.id);
+          save(); renderAll();
+        };
+        wrap.querySelectorAll("button")[1].onclick = () => {
+          card.front = wrap.querySelector(".front").value;
+          card.back = wrap.querySelector(".back").value;
+          save();
+        };
+        wrap.querySelector(".bad").onclick = () => {
+          db.queue = db.queue.filter(c => c.id !== card.id);
+          save(); renderQueue();
+        };
+        list.append(wrap);
+      });
+    }
+    function renderLibrary() {
+      const q = document.getElementById("search").value.toLowerCase();
+      const items = db.library.filter(c => (c.front + c.back + c.source).toLowerCase().includes(q));
+      const list = document.getElementById("libList");
+      list.innerHTML = "";
+      document.getElementById("libEmpty").style.display = items.length ? "none" : "block";
+      items.forEach(c => {
+        const div = document.createElement("div");
+        div.className = "card";
+        div.innerHTML = `<strong></strong><p></p><p class="muted"></p>`;
+        div.querySelector("strong").textContent = c.front;
+        div.querySelector("p").textContent = c.back;
+        div.querySelector(".muted").textContent = "From: " + c.source;
+        list.append(div);
+      });
+    }
+    function renderQuiz() {
+      const meta = document.getElementById("quizMeta");
+      const face = document.getElementById("quizFace");
+      if (!db.library.length) {
+        meta.textContent = "Approve cards to start a quiz.";
+        face.textContent = "—";
+        return;
+      }
+      quizIndex = quizIndex % db.library.length;
+      const card = db.library[quizIndex];
+      meta.textContent = "Card " + (quizIndex+1) + " of " + db.library.length + " · knew " + db.quizScore.knew + " · missed " + db.quizScore.missed;
+      face.textContent = showingBack ? card.back : card.front;
+    }
+    document.getElementById("search").oninput = renderLibrary;
+    document.getElementById("flipBtn").onclick = () => { showingBack = !showingBack; renderQuiz(); };
+    document.getElementById("nextBtn").onclick = () => { quizIndex++; showingBack = false; renderQuiz(); };
+    document.getElementById("knewBtn").onclick = () => { db.quizScore.knew++; save(); quizIndex++; showingBack = false; renderQuiz(); };
+    document.getElementById("missBtn").onclick = () => { db.quizScore.missed++; save(); quizIndex++; showingBack = false; renderQuiz(); };
+
+    function renderAll() {
+      if (db.notes) document.getElementById("notes").value = db.notes;
+      renderQueue(); renderLibrary(); renderQuiz();
+    }
+    if (sessionStorage.getItem(AUTH) === "1") renderAll();
+  </script>
+</body>
+</html>
